@@ -34,7 +34,9 @@ canned data.
 
 ## Quickstart
 
-Requires Node 20+, the Azure CLI, and a Foundry project with at least one agent.
+Run `cd server && npm ci && npm test` to check the local adapter with simulated responses, including access errors, streamed replies and cancellation. The offline checks do not require Azure credentials.
+
+Running the tab requires Node 22+ (CI uses 24), the Azure CLI, and a Foundry project with at least one agent.
 
 ```bash
 az login                       # the identity needs a Foundry role on the project

@@ -12,6 +12,7 @@
  * laptop and with a managed identity in App Service. Chapter 13 explains why there is
  * no API key anywhere in this file.
  */
+import { pathToFileURL } from "node:url";
 import express from "express";
 import { DefaultAzureCredential } from "@azure/identity";
 
@@ -20,7 +21,8 @@ const PROJECT_ENDPOINT = (process.env.FOUNDRY_PROJECT_ENDPOINT || "").replace(/\
 const API_VERSION = process.env.FOUNDRY_API_VERSION || "v1";
 const SCOPE = "https://ai.azure.com/.default";
 
-if (!PROJECT_ENDPOINT) {
+const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (standalone && !PROJECT_ENDPOINT) {
   console.error("FOUNDRY_PROJECT_ENDPOINT is not set. Copy .env.example to .env and fill it in.");
   process.exit(1);
 }
@@ -76,6 +78,7 @@ function explain(status, body) {
   return body?.error?.message || `Foundry returned HTTP ${status}.`;
 }
 
+export function createApp(request = foundry) {
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(new URL("../app", import.meta.url).pathname));
@@ -85,7 +88,7 @@ app.get("/api/health", (_req, res) => res.json({ ok: true, endpoint: PROJECT_END
 /** GET /api/agents — the picker in the sidebar is built from this. */
 app.get("/api/agents", async (_req, res) => {
   try {
-    const r = await foundry("/agents");
+    const r = await request("/agents");
     const body = await r.json();
     if (!r.ok) return res.status(r.status).json({ error: explain(r.status, body) });
 
@@ -126,6 +129,8 @@ app.post("/api/chat", async (req, res) => {
   const { agent, message, conversation } = req.body || {};
   if (!agent || !message) return res.status(400).json({ error: "agent and message are required" });
 
+  const controller = new AbortController();
+  res.once("close", () => controller.abort());
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache, no-transform",
@@ -137,13 +142,14 @@ app.post("/api/chat", async (req, res) => {
   try {
     let conversationId = conversation;
     if (!conversationId) {
-      const c = await foundry("/conversations", { method: "POST", body: JSON.stringify({}) }, true);
+      const c = await request("/conversations", { signal: controller.signal, method: "POST", body: JSON.stringify({}) }, true);
       const cb = await c.json();
       if (!c.ok) throw Object.assign(new Error(explain(c.status, cb)), { status: c.status });
       conversationId = cb.id;
     }
 
-    const r = await foundry("/responses", {
+    const r = await request("/responses", {
+      signal: controller.signal,
       method: "POST",
       body: JSON.stringify({
         // `agent` is deprecated and rejected; it is `agent_reference`, and `type` is
@@ -173,7 +179,7 @@ app.post("/api/chat", async (req, res) => {
       buffer += decoder.decode(value, { stream: true });
 
       // SSE frames are separated by a blank line.
-      const frames = buffer.split("\n\n");
+      const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() || "";
 
       for (const frame of frames) {
@@ -222,13 +228,16 @@ app.post("/api/chat", async (req, res) => {
 
     send("done", { conversation: conversationId, usage });
   } catch (err) {
-    send("error", { message: err.message, status: err.status || 500 });
+    if (!controller.signal.aborted) send("error", { message: err.message, status: err.status || 500 });
   } finally {
     res.end();
   }
 });
 
-app.listen(PORT, () => {
+return app;
+}
+
+if (standalone) createApp().listen(PORT, () => {
   console.log(`Foundry Agent Tab on http://localhost:${PORT}`);
   console.log(`Project: ${PROJECT_ENDPOINT}`);
 });
